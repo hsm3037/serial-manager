@@ -21,6 +21,10 @@ jobs:
       - run: npm install
       - run: npx cap add android
       - run: npm run build:android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Build debug APK
         run: cd android && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
