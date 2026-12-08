@@ -1,4 +1,4 @@
-const CACHE = "serial-manager-shell-v2";
+const CACHE = "serial-manager-shell-v3";
 const CORE = ["./", "./index.html", "./manifest.webmanifest"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(CORE)).then(() => self.skipWaiting()));
