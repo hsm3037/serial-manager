@@ -246,7 +246,7 @@ export default function App() {
   return <><header className="top"><div><h1>철도차량 장치 시리얼 관리</h1><small>Rev.B 로그북 · 사진 원본과 OCR 결과 분리 · 스마트폰 저장</small></div><span className="private">LOCAL DATA</span></header>
     <main className="wrap">
       <section className="panel"><div className="toolbar">
-        <label className="button primary"><FileSpreadsheet size={17}/> 로그북 엑셀 불러오기<input ref={inputRef} hidden type="file" accept=".xlsx" onChange={e=>e.target.files?.[0]&&importWorkbook(e.target.files[0])}/></label>
+        <label className="button primary"><FileSpreadsheet size={17}/> 로그북 엑셀 불러오기<input ref={inputRef} hidden type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onChange={e=>e.target.files?.[0]&&importWorkbook(e.target.files[0])}/></label>
         <span className="muted">{fileName}</span>
         <button className="button" onClick={()=>getAllRecords().then(list=>setPhotos(Object.fromEntries(list.map(p=>[p.id,p]))))}><Database size={16}/> 저장기록 다시 불러오기</button>
       </div>{message&&<p className="message">{message}</p>}
