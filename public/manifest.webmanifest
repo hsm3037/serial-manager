@@ -1,0 +1,10 @@
+{
+  "name": "철도차량 장치 시리얼 관리",
+  "short_name": "시리얼관리",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f6f8",
+  "theme_color": "#13283d",
+  "icons": []
+}
