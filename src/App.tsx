@@ -1,283 +1,53 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ExcelJS from "exceljs";
 import { createWorker } from "tesseract.js";
-import { Camera, FileSpreadsheet, ScanText, Download, Search, Trash2, RefreshCw, Save, Database } from "lucide-react";
+import { FileSpreadsheet, ScanText, Download, Search, Trash2, RefreshCw, Save, Database, Pencil, X, Camera } from "lucide-react";
 
-type LogRow = { excelRow:number; no:string; name:string; car:string; maker:string; examples:string[]; targets:string[] };
-type PhotoRecord = { id:string; excelRow:number; col:number; no:string; name:string; car:string; original:string; crop:string; text:string; createdAt:string; updatedAt:string };
-const TARGET_COLS = [17,18,19,20,21,22];
-const TARGET_LABELS = ["TS8 · U/F 54 · DM1","TS8 · U/F 53 · T","TS8 · U/F 52 · M2","TS8 · U/F 57 · M2","TS8 · U/F 56 · T","TS8 · U/F 55 · DM1"];
-const DB_NAME = "serial-manager-db";
-const STORE = "records";
-const keyOf = (r:number,c:number) => `${r}:${c}`;
+type LogRow={excelRow:number;no:string;name:string;car:string;maker:string;examples:string[];targets:string[]};
+type Project={id:string;name:string;fileName:string;workbook:ArrayBuffer|null;rows:LogRow[];headers:string[];updatedAt:string};
+type Photo={id:string;projectId:string;excelRow:number;col:number;no:string;name:string;car:string;original:string;crop:string;text:string;createdAt:string;updatedAt:string};
+const COLS=[17,18,19,20,21,22];
+const DEFAULT_HEADERS=["TS8 · U/F 54 · DM1","TS8 · U/F 53 · T","TS8 · U/F 52 · M2","TS8 · U/F 57 · M2","TS8 · U/F 56 · T","TS8 · U/F 55 · DM1"];
+const DB="serial-manager-db", LEGACY="records", PROJECTS="projects";
+const photoId=(p:string,r:number,c:number)=>`${p}:${r}:${c}`;
+function openDB(){return new Promise<IDBDatabase>((resolve,reject)=>{const q=indexedDB.open(DB,2);q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains(LEGACY))d.createObjectStore(LEGACY,{keyPath:"id"});if(!d.objectStoreNames.contains(PROJECTS))d.createObjectStore(PROJECTS,{keyPath:"id"});};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});}
+async function readAll<T>(store:string):Promise<T[]>{const d=await openDB();return new Promise((resolve,reject)=>{const q=d.transaction(store,"readonly").objectStore(store).getAll();q.onsuccess=()=>{d.close();resolve(q.result as T[])};q.onerror=()=>{d.close();reject(q.error)}})}
+async function save<T>(store:string,v:T){const d=await openDB();return new Promise<void>((resolve,reject)=>{const t=d.transaction(store,"readwrite");t.objectStore(store).put(v);t.oncomplete=()=>{d.close();resolve()};t.onerror=()=>{d.close();reject(t.error)}})}
+async function remove(store:string,id:string){const d=await openDB();return new Promise<void>((resolve,reject)=>{const t=d.transaction(store,"readwrite");t.objectStore(store).delete(id);t.oncomplete=()=>{d.close();resolve()};t.onerror=()=>{d.close();reject(t.error)}})}
+function blobFromURL(s:string){const [h,b]=s.split(",");const bin=atob(b);const a=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return new Blob([a],{type:h.match(/:(.*?);/)?.[1]||"image/jpeg"});}
+async function parseBook(file:File){const buffer=await file.arrayBuffer();const wb=new ExcelJS.Workbook();await wb.xlsx.load(buffer);const ws=wb.getWorksheet("Rev.B");if(!ws)throw Error("엑셀에서 Rev.B 시트를 찾을 수 없습니다.");const rows:LogRow[]=[];ws.eachRow((r,n)=>{if(n<8)return;const name=String(r.getCell(8).text||"").trim();if(!name)return;rows.push({excelRow:n,no:String(r.getCell(2).text||""),name,car:String(r.getCell(9).text||""),maker:String(r.getCell(10).text||""),examples:[11,12,13,14,15,16].map(c=>String(r.getCell(c).text||"")),targets:COLS.map(c=>String(r.getCell(c).text||"").trim())});});return {buffer,rows};}
 
-function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve,reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath:"id" });
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-async function getAllRecords(): Promise<PhotoRecord[]> {
-  const db = await openDB();
-  return new Promise((resolve,reject) => {
-    const req = db.transaction(STORE,"readonly").objectStore(STORE).getAll();
-    req.onsuccess = () => { db.close(); resolve(req.result as PhotoRecord[]); };
-    req.onerror = () => { db.close(); reject(req.error); };
-  });
-}
-async function putRecord(record:PhotoRecord) {
-  const db = await openDB();
-  return new Promise<void>((resolve,reject) => {
-    const tx = db.transaction(STORE,"readwrite");
-    tx.objectStore(STORE).put(record);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-  });
-}
-async function deleteRecord(id:string) {
-  const db = await openDB();
-  return new Promise<void>((resolve,reject) => {
-    const tx = db.transaction(STORE,"readwrite");
-    tx.objectStore(STORE).delete(id);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-  });
-}
-function dataUrlBlob(dataUrl:string) {
-  const [head,body] = dataUrl.split(",");
-  const mime = head.match(/:(.*?);/)?.[1] || "image/jpeg";
-  const binary = atob(body);
-  const bytes = new Uint8Array(binary.length);
-  for (let i=0;i<binary.length;i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], {type:mime});
-}
-
-export default function App() {
-  const [rows,setRows] = useState<LogRow[]>([]);
-  const [photos,setPhotos] = useState<Record<string,PhotoRecord>>({});
-  const [fileName,setFileName] = useState("엑셀 로그북을 불러오세요");
-  const [tab,setTab] = useState<"source"|"ocr">("source");
-  const [query,setQuery] = useState("");
-  const [filter,setFilter] = useState("all");
-  const [busy,setBusy] = useState(false);
-  const [message,setMessage] = useState("");
-  const [active,setActive] = useState<{row:LogRow;col:number}|null>(null);
-  const [image,setImage] = useState<HTMLImageElement|null>(null);
-  const [rect,setRect] = useState<{x:number;y:number;w:number;h:number}|null>(null);
-  const [drag,setDrag] = useState<{x:number;y:number}|null>(null);
-  const [crop,setCrop] = useState<string|null>(null);
-  const [showCrop,setShowCrop] = useState(false);
-  const [ocrRunning,setOcrRunning] = useState(false);
-  const [sourceWorkbook,setSourceWorkbook] = useState<ArrayBuffer|null>(null);
-  const [canvasSize,setCanvasSize] = useState({w:1,h:1});
-  const inputRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    getAllRecords().then(list => setPhotos(Object.fromEntries(list.map(p=>[p.id,p]))))
-      .catch(() => setMessage("스마트폰 저장공간을 읽지 못했습니다. 브라우저 저장 권한을 확인하세요."));
-  }, []);
-
-  const photoList = useMemo(()=>Object.values(photos).sort((a,b)=>a.excelRow-b.excelRow||a.col-b.col),[photos]);
-  const saved = photoList.length;
-  const converted = photoList.filter(p=>p.text.trim()).length;
-  const duplicateCount = useMemo(()=>{
-    const counts = new Map<string,number>();
-    photoList.forEach(p=>{const v=p.text.trim().toUpperCase();if(v)counts.set(v,(counts.get(v)||0)+1);});
-    return [...counts.values()].filter(n=>n>1).reduce((a,n)=>a+n,0);
-  },[photoList]);
-  const total = rows.reduce((n,r)=>n+r.targets.filter(v=>v.toUpperCase()!=="NA").length,0);
-
-  async function importWorkbook(file:File) {
-    setBusy(true); setMessage("");
-    try {
-      const buffer = await file.arrayBuffer();
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(buffer);
-      const ws = wb.getWorksheet("Rev.B");
-      if (!ws) throw new Error("엑셀에서 Rev.B 시트를 찾을 수 없습니다.");
-      const parsed:LogRow[] = [];
-      ws.eachRow((row,n)=>{
-        if(n<8)return;
-        const name = String(row.getCell(8).text??"").trim();
-        if(!name)return;
-        parsed.push({
-          excelRow:n,
-          no:String(row.getCell(2).text??""),
-          name,
-          car:String(row.getCell(9).text??""),
-          maker:String(row.getCell(10).text??""),
-          examples:[11,12,13,14,15,16].map(c=>String(row.getCell(c).text??"")),
-          targets:TARGET_COLS.map(c=>String(row.getCell(c).text??"").trim())
-        });
-      });
-      setRows(parsed); setSourceWorkbook(buffer); setFileName(file.name);
-      setMessage(`Rev.B 불러오기 완료 · ${parsed.length}개 장치 행 · Q~V만 입력 대상으로 표시합니다.`);
-    } catch(e) { setMessage(e instanceof Error?e.message:"엑셀 파일을 읽지 못했습니다."); }
-    finally { setBusy(false); }
-  }
-
-  function startCapture(row:LogRow,col:number) {
-    setActive({row,col}); setRect(null); setCrop(null); setImage(null);
-    if(cameraRef.current){cameraRef.current.value="";cameraRef.current.click();}
-  }
-  function loadPhoto(file?:File) {
-    if(!file||!active)return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const im = new Image();
-      im.onload = () => {
-        const maxW=1200, scale=Math.min(1,maxW/im.width);
-        const w=Math.round(im.width*scale), h=Math.round(im.height*scale);
-        setCanvasSize({w,h}); setImage(im); setRect(null); setCrop(null); setShowCrop(true);
-        requestAnimationFrame(()=>drawImage(im,w,h));
-      };
-      im.src=String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  }
-  function drawImage(im=image,w=canvasSize.w,h=canvasSize.h) {
-    const canvas=canvasRef.current;
-    if(!canvas||!im)return;
-    canvas.width=w; canvas.height=h;
-    const ctx=canvas.getContext("2d");
-    if(ctx)ctx.drawImage(im,0,0,w,h);
-  }
-  function point(e:React.PointerEvent<HTMLCanvasElement>) {
-    const c=canvasRef.current!,b=c.getBoundingClientRect();
-    return {x:(e.clientX-b.left)*c.width/b.width,y:(e.clientY-b.top)*c.height/b.height};
-  }
-  function redrawSelection() {
-    if(!image)return;
-    drawImage(image);
-    const c=canvasRef.current,ctx=c?.getContext("2d");
-    if(c&&ctx&&rect){ctx.fillStyle="rgba(0,160,110,.15)";ctx.strokeStyle="#00a06e";ctx.lineWidth=3;ctx.fillRect(rect.x,rect.y,rect.w,rect.h);ctx.strokeRect(rect.x,rect.y,rect.w,rect.h);}
-  }
-  useEffect(()=>{if(showCrop&&image)redrawSelection();},[rect,showCrop,image]);
-  function saveCrop() {
-    const c=canvasRef.current;
-    if(!c||!rect||rect.w<8||rect.h<8)return;
-    const out=document.createElement("canvas");
-    out.width=Math.round(rect.w);out.height=Math.round(rect.h);
-    out.getContext("2d")!.drawImage(c,rect.x,rect.y,rect.w,rect.h,0,0,out.width,out.height);
-    setCrop(out.toDataURL("image/jpeg",.92));
-  }
-  async function savePhoto() {
-    if(!active||!image||!crop)return;
-    const full=document.createElement("canvas");
-    const scale=Math.min(1,1200/image.width);
-    full.width=Math.round(image.width*scale);full.height=Math.round(image.height*scale);
-    full.getContext("2d")!.drawImage(image,0,0,full.width,full.height);
-    const id=keyOf(active.row.excelRow,active.col);
-    const record:PhotoRecord={
-      id,excelRow:active.row.excelRow,col:active.col,no:active.row.no,name:active.row.name,
-      car:TARGET_LABELS[TARGET_COLS.indexOf(active.col)],
-      original:full.toDataURL("image/jpeg",.78),crop,text:photos[id]?.text||"",
-      createdAt:photos[id]?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()
-    };
-    try {await putRecord(record);setPhotos(old=>({...old,[id]:record}));setShowCrop(false);setActive(null);setMessage("사진 원본과 선택 영역을 스마트폰에 저장했습니다.");}
-    catch {setMessage("저장 실패: 스마트폰 저장공간이 부족하거나 브라우저 저장이 차단됐을 수 있습니다.");}
-  }
-  async function runOCR() {
-    const pending=photoList.filter(p=>!p.text.trim());
-    if(!pending.length){setMessage("변환할 사진이 없습니다.");return;}
-    setOcrRunning(true);setMessage("OCR 변환 중입니다. 화면을 닫지 마세요.");
-    let worker:any;
-    try {
-      worker=await createWorker("eng");
-      for(const p of pending) {
-        const result=await worker.recognize(dataUrlBlob(p.crop));
-        const updated={...p,text:(result.data.text||"").replace(/\s+/g," ").trim(),updatedAt:new Date().toISOString()};
-        await putRecord(updated);
-        setPhotos(old=>({...old,[p.id]:updated}));
-      }
-      setMessage("OCR 변환이 끝났습니다. 결과를 원본 사진과 대조하고 직접 수정하세요.");
-    } catch(e) {setMessage("OCR 변환 실패: "+String(e));}
-    finally {if(worker)await worker.terminate();setOcrRunning(false);}
-  }
-  async function updateText(p:PhotoRecord,value:string) {
-    const updated={...p,text:value,updatedAt:new Date().toISOString()};
-    setPhotos(old=>({...old,[p.id]:updated}));
-    try{await putRecord(updated);}catch{setMessage("수정 내용을 저장하지 못했습니다.");}
-  }
-  async function removePhoto(id:string) {
-    if(!confirm("이 셀의 사진과 OCR 기록을 삭제할까요?"))return;
-    await deleteRecord(id);
-    setPhotos(old=>{const next={...old};delete next[id];return next;});
-  }
-  async function exportExcel() {
-    if(!sourceWorkbook){setMessage("먼저 원본 엑셀 로그북을 불러오세요.");setTab("source");return;}
-    try {
-      const wb=new ExcelJS.Workbook();await wb.xlsx.load(sourceWorkbook);
-      const ws=wb.getWorksheet("Rev.B");if(!ws)throw new Error("Rev.B 시트가 없습니다.");
-      for(const p of photoList) {
-        const cell=ws.getCell(p.excelRow,p.col);
-        const existing=String(cell.text??"").trim();
-        if(existing && existing.toUpperCase()!=="NA" && existing!==p.text.trim()) {
-          // Preserve existing non-empty values; only fill blank cells.
-          continue;
-        }
-        if(p.text.trim())cell.value=p.text.trim();
-      }
-      let result=wb.getWorksheet("OCR 변환 결과");
-      if(result)wb.removeWorksheet(result.id);
-      result=wb.addWorksheet("OCR 변환 결과");
-      result.addRow(["로그북 행","B열 No.","장치명","대상 위치","대상 셀","OCR/확정 시리얼번호","촬영일시","수정일시"]);
-      photoList.forEach(p=>result!.addRow([p.excelRow,p.no,p.name,p.car,`Rev.B!${String.fromCharCode(64+p.col)}${p.excelRow}`,p.text,p.createdAt,p.updatedAt]));
-      result.getRow(1).font={bold:true};
-      result.columns=[{width:12},{width:14},{width:36},{width:26},{width:18},{width:30},{width:24},{width:24}];
-      const buffer=await wb.xlsx.writeBuffer();
-      const blob=new Blob([buffer],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
-      const url=URL.createObjectURL(blob);
-      const a=document.createElement("a");a.href=url;a.download=fileName.replace(/\.xlsx?$/i,"")+"_시리얼결과.xlsx";a.click();
-      setTimeout(()=>URL.revokeObjectURL(url),2000);
-      setMessage("엑셀 결과 파일을 생성했습니다. 사진 원본은 엑셀에 포함하지 않았습니다.");
-    } catch(e){setMessage("엑셀 저장 실패: "+String(e));}
-  }
-
-  const visible=rows.filter(r=>
-    (!query||(r.name+" "+r.no).toLowerCase().includes(query.toLowerCase())) &&
-    (filter==="all"||(filter==="missing"&&TARGET_COLS.some((c,i)=>r.targets[i].toUpperCase()!=="NA"&&!photos[keyOf(r.excelRow,c)]))||
-    (filter==="saved"&&TARGET_COLS.some(c=>photos[keyOf(r.excelRow,c)])))
-  );
-  return <><header className="top"><div><h1>철도차량 장치 시리얼 관리</h1><small>Rev.B 로그북 · 사진 원본과 OCR 결과 분리 · 스마트폰 저장</small></div><span className="private">LOCAL DATA</span></header>
-    <main className="wrap">
-      <section className="panel"><div className="toolbar">
-                <label className="button primary"><FileSpreadsheet size={17}/> 로그북 엑셀 불러오기<input ref={inputRef} hidden type="file" onChange={e=>{const file=e.target.files?.[0];if(file)void importWorkbook(file);e.currentTarget.value="";}}/></label>
-        <span className="muted">{fileName}</span>
-        <button className="button" onClick={()=>getAllRecords().then(list=>setPhotos(Object.fromEntries(list.map(p=>[p.id,p]))))}><Database size={16}/> 저장기록 다시 불러오기</button>
-      </div>{message&&<p className="message">{message}</p>}
-      <p className="hint">B열과 K~P열은 참고용입니다. Q~V열만 입력 대상으로 처리합니다. NA는 촬영 대상에서 제외합니다. 기존 값은 자동으로 덮어쓰지 않습니다.</p></section>
-      <section className="stats"><div><b>{total}</b><span>입력 대상 셀</span></div><div><b>{saved}</b><span>사진 등록</span></div><div><b>{converted}</b><span>OCR 변환</span></div><div><b>{duplicateCount}</b><span>중복 의심 항목</span></div></section>
-      <nav className="tabs"><button className={tab==="source"?"active":""} onClick={()=>setTab("source")}>사진 원본 목록</button><button className={tab==="ocr"?"active":""} onClick={()=>setTab("ocr")}>텍스트 변환 목록</button></nav>
-      {tab==="source"?<section className="panel"><div className="toolbar"><b>Rev.B · Q~V 입력 대상</b>
-        <select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">전체 행</option><option value="missing">미등록 포함</option><option value="saved">사진 등록 행</option></select>
-        <div className="search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="장치명 / B열 번호 검색"/></div></div>
-        <div className="table-wrap"><table><thead><tr><th rowSpan={2}>B열 No.</th><th rowSpan={2}>Equipment Name</th><th rowSpan={2}>Car</th><th rowSpan={2}>기자재</th><th colSpan={6}>K~P · 기존 참고값</th><th colSpan={6}>Q~V · 촬영 등록</th></tr>
-        <tr>{["K","L","M","N","O","P",...TARGET_LABELS].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>
-        {visible.map(r=><tr key={r.excelRow}><td>{r.no}</td><td className="name">{r.name}</td><td>{r.car}</td><td>{r.maker}</td>
-          {r.examples.map((v,i)=><td className="example" key={i}>{v}</td>)}
-          {TARGET_COLS.map((c,i)=>{const v=r.targets[i],p=photos[keyOf(r.excelRow,c)],isNA=v.toUpperCase()==="NA";return <td key={c} className={isNA?"na":""}>{isNA?"NA":<div className="cell-action"><button className={"plus "+(p?"has":"")} title={p?"재촬영":"사진 촬영"} onClick={()=>startCapture(r,c)}>+</button>{p&&<img className="thumb" src={p.crop} alt="선택 영역"/>}</div>}</td>;})}
-        </tr>)}</tbody></table></div></section>:<section className="panel"><div className="toolbar"><b>텍스트 변환 결과 · 직접 수정 가능</b>
-          <button className="button primary" onClick={runOCR} disabled={ocrRunning||!saved}><ScanText size={17}/>{ocrRunning?"변환 중...":"사진 전체 텍스트 변환"}</button>
-          <button className="button green" onClick={exportExcel}><Download size={17}/> 엑셀 다운로드</button></div>
-          <div className="table-wrap"><table><thead><tr><th>행</th><th>B열 No.</th><th>장치명</th><th>대상 위치</th><th>OCR 결과</th><th>선택 사진</th><th>관리</th></tr></thead><tbody>
-            {photoList.map(p=><tr key={p.id}><td>{p.excelRow}</td><td>{p.no}</td><td>{p.name}</td><td>{p.car}</td>
-              <td><input className="ocr-input" value={p.text} placeholder="OCR 변환 전 / 직접 입력 가능" onChange={e=>updateText(p,e.target.value)}/></td>
-              <td><img className="thumb large" src={p.crop} alt="선택 영역"/></td>
-              <td><button className="icon-button" onClick={()=>removePhoto(p.id)} title="기록 삭제"><Trash2 size={16}/></button></td>
-            </tr>)}</tbody></table></div>
-        </section>}
-      <p className="footer">주의: 사진과 OCR 데이터는 현재 스마트폰 브라우저의 로컬 저장소에 저장됩니다. 브라우저 데이터 삭제, 기기 초기화, 저장공간 정리 시 사라질 수 있으므로 중요한 작업은 정기적으로 내보내기/백업해야 합니다.</p>
-    </main>
-    {showCrop&&<div className="overlay"><section className="dialog"><div className="dialog-head"><div><b>{active?.row.name} · {active?TARGET_LABELS[TARGET_COLS.indexOf(active.col)]:""}</b><p>사진에서 시리얼번호 영역을 손가락으로 드래그해 선택하세요.</p></div><button className="button" onClick={()=>setShowCrop(false)}>닫기</button></div>
-      <canvas ref={canvasRef} className="crop-canvas" onPointerDown={e=>{const p=point(e);setDrag(p);setRect({x:p.x,y:p.y,w:0,h:0});}} onPointerMove={e=>{if(!drag)return;const p=point(e);setRect({x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)});}} onPointerUp={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)}/>
-      <div className="toolbar"><button className="button" onClick={()=>{setRect(null);setCrop(null);drawImage();}}><RefreshCw size={16}/> 다시 선택</button><button className="button primary" onClick={saveCrop}>선택 영역 자르기</button></div>
-      {crop&&<div className="preview"><p>저장할 번호 영역</p><img src={crop} alt="자른 영역"/><button className="button green" onClick={savePhoto}><Save size={16}/> 원본 및 선택 영역 저장</button></div>}
-    </section></div>}
-    <input ref={cameraRef} hidden type="file" accept="image/*" capture="environment" onChange={e=>loadPhoto(e.target.files?.[0])}/>
-  </>;
+export default function App(){
+ const [projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(""),[photos,setPhotos]=useState<Photo[]>([]);
+ const [tab,setTab]=useState<"source"|"ocr">("source"),[query,setQuery]=useState(""),[filter,setFilter]=useState("all"),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[ocrBusy,setOcrBusy]=useState(false);
+ const [active,setActive]=useState<{row:LogRow;col:number}|null>(null),[original,setOriginal]=useState(""),[crop,setCrop]=useState(""),[image,setImage]=useState<HTMLImageElement|null>(null),[rect,setRect]=useState<{x:number;y:number;w:number;h:number}|null>(null),[drag,setDrag]=useState<{x:number;y:number}|null>(null),[view,setView]=useState<Photo|null>(null);
+ const bookRef=useRef<HTMLInputElement>(null),cameraRef=useRef<HTMLInputElement>(null),replaceRef=useRef<HTMLInputElement>(null),canvasRef=useRef<HTMLCanvasElement>(null);
+ useEffect(()=>{(async()=>{try{const [ps,rs]=await Promise.all([readAll<Project>(PROJECTS),readAll<Photo>(LEGACY)]);let list=ps;if(rs.length&&!ps.some(p=>p.id==="legacy")){const legacy:Project={id:"legacy",name:"기존 저장 사진",fileName:"기존 데이터",workbook:null,rows:[],headers:[...DEFAULT_HEADERS],updatedAt:new Date().toISOString()};list=[legacy,...ps];await save(PROJECTS,legacy);for(const r of rs){if(!r.projectId){const migrated={...r,projectId:"legacy"};await save(LEGACY,migrated);}}}setProjects(list);setPhotos(rs.map(r=>({...r,projectId:r.projectId||"legacy"})));if(list.length)setProjectId(list[0].id);}catch{setMessage("저장소를 읽지 못했습니다.");}})();},[]);
+ const project=projects.find(p=>p.id===projectId)||null,rows=project?.rows||[],headers=project?.headers||DEFAULT_HEADERS;
+ const currentPhotos=useMemo(()=>photos.filter(p=>p.projectId===projectId).sort((a,b)=>a.excelRow-b.excelRow||a.col-b.col),[photos,projectId]);
+ const byId=useMemo(()=>Object.fromEntries(currentPhotos.map(p=>[p.id,p])),[currentPhotos]);
+ const total=rows.reduce((n,r)=>n+r.targets.filter(v=>v.toUpperCase()!=="NA").length,0),converted=currentPhotos.filter(p=>p.text.trim()).length;
+ const duplicates=useMemo(()=>{const m=new Map<string,number>();currentPhotos.forEach(p=>{const v=p.text.trim().toUpperCase();if(v)m.set(v,(m.get(v)||0)+1)});return [...m.values()].filter(n=>n>1).reduce((a,n)=>a+n,0)},[currentPhotos]);
+ async function importBook(file?:File){if(!file)return;setBusy(true);try{const {buffer,rows}=await parseBook(file);const name=prompt("프로젝트 이름을 입력하세요.",`${projects.length+1}번 차량`);if(!name?.trim())return;const p:Project={id:crypto.randomUUID(),name:name.trim(),fileName:file.name,workbook:buffer,rows,headers:[...DEFAULT_HEADERS],updatedAt:new Date().toISOString()};await save(PROJECTS,p);setProjects(old=>[...old,p]);setProjectId(p.id);setMessage(`${name} 프로젝트 생성 완료 · ${rows.length}개 장치 행`);}catch(e){setMessage(e instanceof Error?e.message:"엑셀을 읽지 못했습니다.")}finally{setBusy(false)}}
+ async function changeHeader(i:number){if(!project)return;const v=prompt(`Q~V 중 ${String.fromCharCode(81+i)}열 제목`,headers[i]);if(v===null)return;const next={...project,headers:headers.map((h,n)=>n===i?v:h),updatedAt:new Date().toISOString()};await save(PROJECTS,next);setProjects(old=>old.map(p=>p.id===next.id?next:p));}
+ function capture(row:LogRow,col:number){setActive({row,col});setOriginal("");setCrop("");setRect(null);if(cameraRef.current){cameraRef.current.value="";cameraRef.current.click();}}
+ function loadImage(file?:File){if(!file||!active)return;const fr=new FileReader();fr.onload=()=>{const im=new Image();im.onload=()=>{const scale=Math.min(1,1600/im.width);const c=document.createElement("canvas");c.width=Math.round(im.width*scale);c.height=Math.round(im.height*scale);c.getContext("2d")!.drawImage(im,0,0,c.width,c.height);setOriginal(c.toDataURL("image/jpeg",.86));setImage(im);setRect(null);};im.src=String(fr.result)};fr.readAsDataURL(file);}
+ useEffect(()=>{if(!image||!original)return;const c=canvasRef.current;if(!c)return;const im=new Image();im.onload=()=>{const scale=Math.min(1,1600/im.width);c.width=Math.round(im.width*scale);c.height=Math.round(im.height*scale);const ctx=c.getContext("2d")!;ctx.drawImage(im,0,0,c.width,c.height);if(rect){ctx.fillStyle="rgba(0,160,110,.16)";ctx.strokeStyle="#00a06e";ctx.lineWidth=3;ctx.fillRect(rect.x,rect.y,rect.w,rect.h);ctx.strokeRect(rect.x,rect.y,rect.w,rect.h)}};im.src=original;},[image,original,rect]);
+ function pointer(e:React.PointerEvent<HTMLCanvasElement>){const c=canvasRef.current!,b=c.getBoundingClientRect();return{x:(e.clientX-b.left)*c.width/b.width,y:(e.clientY-b.top)*c.height/b.height}}
+ function cropSelection(){const c=canvasRef.current;if(!c||!rect||rect.w<6||rect.h<6)return;const out=document.createElement("canvas");out.width=Math.round(rect.w);out.height=Math.round(rect.h);out.getContext("2d")!.drawImage(c,rect.x,rect.y,rect.w,rect.h,0,0,out.width,out.height);setCrop(out.toDataURL("image/jpeg",.92));}
+ async function savePhoto(){if(!active||!original||!project)return;const id=photoId(project.id,active.row.excelRow,active.col),old=byId[id];const p:Photo={id,projectId:project.id,excelRow:active.row.excelRow,col:active.col,no:active.row.no,name:active.row.name,car:headers[COLS.indexOf(active.col)],original,crop,text:old?.text||"",createdAt:old?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};await save(LEGACY,p);setPhotos(old=>[...old.filter(x=>x.id!==id),p]);setActive(null);setImage(null);setMessage("사진 원본을 저장했습니다.");}
+ async function saveText(p:Photo,text:string){const n={...p,text,updatedAt:new Date().toISOString()};setPhotos(old=>old.map(x=>x.id===p.id?n:x));await save(LEGACY,n);}
+ async function deletePhoto(p:Photo){if(!confirm("사진과 OCR 기록을 삭제할까요?"))return;await remove(LEGACY,p.id);setPhotos(old=>old.filter(x=>x.id!==p.id));setView(null);}
+ async function runOCR(){const pending=currentPhotos.filter(p=>!p.text.trim());if(!pending.length){setMessage("변환할 사진이 없습니다.");return;}setOcrBusy(true);let worker:any;try{worker=await createWorker("eng");for(const p of pending){const result=await worker.recognize(blobFromURL(p.crop||p.original));const n={...p,text:(result.data.text||"").replace(/\s+/g," ").trim(),updatedAt:new Date().toISOString()};await save(LEGACY,n);setPhotos(old=>old.map(x=>x.id===n.id?n:x));}setMessage("OCR 변환 완료. 원본 사진과 대조해 결과를 확인하세요.");}catch(e){setMessage("OCR 오류: "+String(e));}finally{if(worker)await worker.terminate();setOcrBusy(false);}}
+ async function exportBook(){if(!project?.workbook){setMessage("이 프로젝트에는 원본 엑셀 파일이 없습니다. 새 프로젝트에서 로그북을 불러오세요.");return;}try{const wb=new ExcelJS.Workbook();await wb.xlsx.load(project.workbook);const ws=wb.getWorksheet("Rev.B");if(!ws)throw Error("Rev.B 시트가 없습니다.");currentPhotos.forEach(p=>{const cell=ws.getCell(p.excelRow,p.col);if(!String(cell.text||"").trim()&&p.text.trim())cell.value=p.text.trim()});for(let i=0;i<6;i++)ws.getCell(7,COLS[i]).value=headers[i];let old=wb.getWorksheet("OCR 변환 결과");if(old)wb.removeWorksheet(old.id);const out=wb.addWorksheet("OCR 변환 결과");out.addRow(["행","No.","장치명","대상 위치","셀","OCR/확정 번호","촬영일","수정일"]);currentPhotos.forEach(p=>out.addRow([p.excelRow,p.no,p.name,p.car,`Rev.B!${String.fromCharCode(64+p.col)}${p.excelRow}`,p.text,p.createdAt,p.updatedAt]));out.getRow(1).font={bold:true};const bytes=await wb.xlsx.writeBuffer();const url=URL.createObjectURL(new Blob([bytes]));const a=document.createElement("a");a.href=url;a.download=project.fileName.replace(/\.xlsx?$/i,"")+"_시리얼결과.xlsx";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);setMessage("엑셀 결과를 저장했습니다. 사진 원본은 포함하지 않았습니다.");}catch(e){setMessage("엑셀 저장 오류: "+String(e))}}
+ const visible=rows.filter(r=>(!query||(r.name+" "+r.no).toLowerCase().includes(query.toLowerCase()))&&(filter==="all"||(filter==="missing"&&COLS.some((c,i)=>r.targets[i].toUpperCase()!=="NA"&&!byId[photoId(projectId,r.excelRow,c)]))||(filter==="saved"&&COLS.some(c=>byId[photoId(projectId,r.excelRow,c)]))));
+ return <><header className="top"><div><h1>철도차량 장치 시리얼 관리</h1><small>차량별 프로젝트 · 사진 원본 및 OCR 데이터 개별 저장</small></div><span className="private">LOCAL DATA</span></header><main className="wrap"><section className="panel"><div className="project-layout"><aside className="project-list"><b>차량 프로젝트</b>{projects.map(p=><button key={p.id} className={p.id===projectId?"project active":"project"} onClick={()=>setProjectId(p.id)}>{p.name}</button>)}<label className="button primary"><FileSpreadsheet size={16}/> 새 차량 추가<input ref={bookRef} hidden type="file" accept=".xlsx,.xls" onChange={e=>{void importBook(e.target.files?.[0]);e.currentTarget.value=""}}/></label></aside><div className="project-main"><div className="toolbar"><b>{project?.name||"엑셀 로그북을 불러오세요"}</b><span className="muted">{project?.fileName}</span><button className="button" onClick={()=>readAll<Photo>(LEGACY).then(setPhotos)}><Database size={16}/> 저장기록 새로고침</button></div>{message&&<p className="message">{message}</p>}<p className="hint">Q~V 열 제목은 연필 버튼으로 개별 수정됩니다. NA는 촬영 대상에서 제외하며, 기존 셀 값은 덮어쓰지 않습니다.</p></div></div></section>
+ <section className="stats"><div><b>{total}</b><span>입력 대상 셀</span></div><div><b>{currentPhotos.length}</b><span>사진 등록</span></div><div><b>{converted}</b><span>OCR 변환</span></div><div><b>{duplicates}</b><span>중복 의심 항목</span></div></section>
+ <nav className="tabs"><button className={tab==="source"?"active":""} onClick={()=>setTab("source")}>사진 원본 목록</button><button className={tab==="ocr"?"active":""} onClick={()=>setTab("ocr")}>텍스트 변환 목록</button></nav>
+ {tab==="source"?<section className="panel"><div className="toolbar"><b>Rev.B · Q~V 입력 대상</b><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">전체 행</option><option value="missing">미등록 포함</option><option value="saved">사진 등록 행</option></select><div className="search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="장치명 / B열 번호 검색"/></div></div><div className="table-wrap"><table><thead><tr><th rowSpan={2}>B열 No.</th><th rowSpan={2}>Equipment Name</th><th rowSpan={2}>Car</th><th rowSpan={2}>기자재</th><th colSpan={6}>K~P · 참고값</th><th colSpan={6}>Q~V · 촬영 등록</th></tr><tr>{["K","L","M","N","O","P",...headers.map((h,i)=><span key={i}>{h} <button className="edit-head" onClick={()=>changeHeader(i)} title="제목 수정"><Pencil size={11}/></button></span>)].map((x,i)=><th key={i}>{x}</th>)}</tr></thead><tbody>{visible.map(r=><tr key={r.excelRow}><td>{r.no}</td><td className="name">{r.name}</td><td>{r.car}</td><td>{r.maker}</td>{r.examples.map((v,i)=><td className="example" key={i}>{v}</td>)}{COLS.map((c,i)=>{const p=byId[photoId(projectId,r.excelRow,c)],na=r.targets[i].toUpperCase()==="NA";return <td key={c} className={na?"na":""}>{na?"NA":<div className="cell-action"><button className={"plus "+(p?"has":"")} onClick={()=>capture(r,c)} title="사진 촬영 또는 등록">+</button>{p&&<img className="thumb clickable" src={p.crop||p.original} onClick={()=>setView(p)} alt="사진 미리보기"/>}</div>}</td>})}</tr>)}</tbody></table></div></section>:<section className="panel"><div className="toolbar"><b>텍스트 변환 결과 · 직접 수정 가능</b><button className="button primary" onClick={runOCR} disabled={ocrBusy||!currentPhotos.length}><ScanText size={16}/>{ocrBusy?"변환 중...":"사진 OCR 변환"}</button><button className="button green" onClick={exportBook}><Download size={16}/> 엑셀 다운로드</button></div><div className="table-wrap"><table><thead><tr><th>행</th><th>No.</th><th>장치명</th><th>대상 위치</th><th>OCR 결과</th><th>사진</th><th>관리</th></tr></thead><tbody>{currentPhotos.map(p=><tr key={p.id}><td>{p.excelRow}</td><td>{p.no}</td><td>{p.name}</td><td>{p.car}</td><td><input className="ocr-input" value={p.text} onChange={e=>void saveText(p,e.target.value)} placeholder="OCR 변환 전 / 직접 입력"/></td><td><img className="thumb large clickable" src={p.crop||p.original} onClick={()=>setView(p)} alt="확대 보기"/></td><td><button className="icon-button" onClick={()=>void deletePhoto(p)}><Trash2 size={16}/></button></td></tr>)}</tbody></table></div></section>}
+ <p className="footer">프로젝트, 원본 엑셀, 사진, OCR 결과는 이 기기의 앱 저장소에 보관됩니다. 기기 변경 또는 앱 데이터 삭제 전에 백업 기능을 추가할 예정이므로 기존 PWA 데이터를 지우지 마세요.</p></main>
+ {active&&original&&<div className="overlay"><section className="dialog"><div className="dialog-head"><div><b>{active.row.name} · {headers[COLS.indexOf(active.col)]}</b><p>원본 사진은 자동 저장됩니다. OCR 영역 선택은 선택 사항입니다.</p></div><button className="button" onClick={()=>{setActive(null);setImage(null)}}><X size={16}/> 닫기</button></div><canvas ref={canvasRef} className="crop-canvas" onPointerDown={e=>{const p=pointer(e);setDrag(p);setRect({x:p.x,y:p.y,w:0,h:0})}} onPointerMove={e=>{if(!drag)return;const p=pointer(e);setRect({x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)})}} onPointerUp={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)}/><div className="toolbar"><button className="button" onClick={()=>{setRect(null);setCrop("")}}><RefreshCw size={15}/> 영역 초기화</button><button className="button" onClick={cropSelection}>선택 영역 자르기</button>{crop&&<img className="crop-result" src={crop} alt="선택 영역"/>}<button className="button green" onClick={savePhoto}><Save size={15}/> 원본 저장{crop?" + 영역":" (영역 없이)"}</button></div></section></div>}
+ {view&&<div className="overlay"><section className="dialog photo-dialog"><div className="dialog-head"><b>{view.name} · {view.car}</b><button className="button" onClick={()=>setView(null)}><X size={16}/> 닫기</button></div><div className="photo-preview-grid"><div><b>원본 사진</b><img src={view.original} alt="원본 사진"/></div>{view.crop&&<div><b>OCR 선택 영역</b><img src={view.crop} alt="선택 영역"/></div>}</div><div className="toolbar"><button className="button primary" onClick={()=>{const r=rows.find(r=>r.excelRow===view.excelRow);if(r){setView(null);capture(r,view.col)}}}><Camera size={16}/> 사진 교체</button><button className="button" onClick={()=>void deletePhoto(view)}><Trash2 size={16}/> 삭제</button></div></section></div>}
+ <input ref={cameraRef} hidden type="file" accept="image/*" capture="environment" onChange={e=>loadImage(e.target.files?.[0])}/><input ref={replaceRef} hidden type="file" accept="image/*" onChange={e=>loadImage(e.target.files?.[0])}/>
+ </>;
 }
