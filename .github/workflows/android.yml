@@ -1,4 +1,5 @@
 name: Build Android APK
+# Rebuild on latest application source changes
 on:
   workflow_dispatch:
   push:
