@@ -19,7 +19,9 @@
     "@capacitor/core": "^7.4.3",
     "@capacitor/android": "^7.4.3",
     "@capacitor/filesystem": "^7.1.4",
-    "@capacitor/share": "^7.0.2"
+    "@capacitor/share": "^7.0.2",
+    "@capacitor-community/media": "^8.0.1",
+    "jszip": "^3.10.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",
