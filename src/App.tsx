@@ -7,7 +7,7 @@ import { Share } from "@capacitor/share";
 import { Media } from "@capacitor-community/media";
 import JSZip from "jszip";
 import { FileSpreadsheet, ScanText, Download, Search, Trash2, RefreshCw, Save, Database, Pencil, X, Camera } from "lucide-react";
-// Build includes the latest layout and camera controls.
+// Build includes the latest layout, camera controls, and pinch-zoom photo viewer.
 
 type LogRow={excelRow:number;no:string;name:string;car:string;maker:string;examples:string[];targets:string[]};
 type Project={id:string;name:string;fileName:string;workbook:ArrayBuffer|null;rows:LogRow[];headers:string[];visibleExampleCols?:number[];updatedAt:string};
